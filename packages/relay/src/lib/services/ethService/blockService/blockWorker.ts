@@ -4,7 +4,6 @@ import { RLP } from '@ethereumjs/rlp';
 import { Trie } from '@ethereumjs/trie';
 import { bytesToInt, concatBytes, hexToBytes, intToBytes, intToHex } from '@ethereumjs/util';
 import { ConfigService } from '@hashgraph/json-rpc-config-service/dist/services';
-import { ethers } from 'ethers';
 import pino from 'pino';
 
 import { nanOrNumberTo0x, numberTo0x, prepend0x } from '../../../../formatters';
@@ -24,6 +23,7 @@ import {
 import { Block, Log, Transaction } from '../../../model';
 import { IContractResultsParams, ITransactionReceipt, MirrorNodeBlock, RequestDetails } from '../../../types';
 import { IReceiptRlpInput } from '../../../types/IReceiptRlpInput';
+import { recoverSenderFromContractResult } from '../../../utils/recoverTransactionSender';
 import { wrapError } from '../../workersService/WorkersErrorUtils';
 import { CommonService } from '../ethCommonService/CommonService';
 import { transactionBlockCache } from '../transactionBlockCache';
@@ -312,60 +312,6 @@ function isEvmTransaction(contractResult: {
   return true;
 }
 
-/**
- * Recovers the EVM sender address from a contract result via ecrecover.
- * Returns the checksummed address or null on failure.
- */
-function recoverSenderFromContractResult(contractResult: any, chain: string): string | null {
-  try {
-    if (!contractResult.r || !contractResult.s || contractResult.v == null) {
-      return null;
-    }
-
-    const txType = contractResult.type ?? 0;
-    const chainId = contractResult.chain_id
-      ? typeof contractResult.chain_id === 'string' && contractResult.chain_id.startsWith('0x')
-        ? parseInt(contractResult.chain_id, 16)
-        : Number(contractResult.chain_id)
-      : Number(chain);
-
-    // Mirror API returns fee/value fields in tinybar, but the EVM transaction
-    // was RLP-signed using weibar values.  Convert back to weibar so that
-    // ecrecover reconstructs the correct unsigned-tx hash.
-    const COEF = BigInt(constants.TINYBAR_TO_WEIBAR_COEF);
-    const toWei = (v: any): bigint => BigInt(v ?? 0) * COEF;
-
-    const txFields: any = {
-      type: txType,
-      nonce: contractResult.nonce ?? 0,
-      gasLimit: contractResult.gas_limit,
-      to: contractResult.to ? contractResult.to.substring(0, 42) : undefined,
-      value: toWei(contractResult.amount),
-      data: contractResult.function_parameters || contractResult.call_data || '0x',
-      chainId,
-    };
-
-    if (txType === 2) {
-      txFields.maxFeePerGas = toWei(contractResult.max_fee_per_gas);
-      txFields.maxPriorityFeePerGas = toWei(contractResult.max_priority_fee_per_gas);
-    } else {
-      txFields.gasPrice = toWei(contractResult.gas_price);
-    }
-
-    const tx = ethers.Transaction.from({
-      ...txFields,
-      signature: {
-        r: contractResult.r,
-        s: contractResult.s,
-        v: contractResult.v,
-      },
-    });
-
-    return tx.from;
-  } catch {
-    return null;
-  }
-}
 async function prepareTransactionArray(
   contractResults: any[],
   showDetails: boolean,

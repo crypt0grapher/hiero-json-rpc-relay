@@ -30,6 +30,7 @@ import {
   RequestDetails,
   TypedEvents,
 } from '../../../types';
+import { recoverSenderFromContractResult } from '../../../utils/recoverTransactionSender';
 import HAPIService from '../../hapiService/hapiService';
 import { AuthoritativeNonceService, ICommonService, LockService, TransactionPoolService } from '../../index';
 import { transactionBlockCache } from '../transactionBlockCache';
@@ -970,64 +971,17 @@ export class TransactionService implements ITransactionService {
 
   /**
    * Recovers the EVM sender address from a mirror-node contract result
-   * using ecrecover (ECDSA public key recovery from r, s, v signature fields).
+   * using hash-verified ecrecover (ECDSA public key recovery from r, s, v).
    *
-   * This avoids a mirror-node `resolveEvmAddress` round-trip for transactions
-   * that carry valid ECDSA signatures (all genuine EthereumTransactions do).
+   * Returns null whenever tinybar truncation or omitted fields cause the
+   * reconstructed transaction hash to diverge from `contractResult.hash`,
+   * allowing callers to fall back to `resolveEvmAddress(contractResult.from)`.
    *
    * @param contractResult - A contract result object from the mirror node.
-   * @returns The checksummed EVM address, or null if recovery fails.
+   * @returns The checksummed EVM address, or null if recovery fails or mismatches.
    */
   private recoverTransactionSender(contractResult: any): string | null {
-    try {
-      if (!contractResult.r || !contractResult.s || contractResult.v == null) {
-        return null;
-      }
-
-      const txType = contractResult.type ?? 0;
-      const chainId = contractResult.chain_id
-        ? typeof contractResult.chain_id === 'string' && contractResult.chain_id.startsWith('0x')
-          ? parseInt(contractResult.chain_id, 16)
-          : Number(contractResult.chain_id)
-        : Number(this.chain);
-
-      // Mirror API returns fee/value fields in tinybar, but the EVM transaction
-      // was RLP-signed using weibar values.  Convert back to weibar so that
-      // ecrecover reconstructs the correct unsigned-tx hash.
-      const COEF = BigInt(constants.TINYBAR_TO_WEIBAR_COEF);
-      const toWei = (v: any): bigint => BigInt(v ?? 0) * COEF;
-
-      const txFields: any = {
-        type: txType,
-        nonce: contractResult.nonce ?? 0,
-        gasLimit: contractResult.gas_limit,
-        to: contractResult.to ? contractResult.to.substring(0, 42) : undefined,
-        value: toWei(contractResult.amount),
-        data: contractResult.function_parameters || contractResult.call_data || '0x',
-        chainId,
-      };
-
-      if (txType === 2) {
-        txFields.maxFeePerGas = toWei(contractResult.max_fee_per_gas);
-        txFields.maxPriorityFeePerGas = toWei(contractResult.max_priority_fee_per_gas);
-      } else {
-        txFields.gasPrice = toWei(contractResult.gas_price);
-      }
-
-      const tx = ethers.Transaction.from({
-        ...txFields,
-        signature: {
-          r: contractResult.r,
-          s: contractResult.s,
-          v: contractResult.v,
-        },
-      });
-
-      return tx.from; // Recovered checksummed address
-    } catch (e: any) {
-      this.logger.debug(e, `ecrecover failed for tx`);
-      return null;
-    }
+    return recoverSenderFromContractResult(contractResult, this.chain);
   }
 
   /**

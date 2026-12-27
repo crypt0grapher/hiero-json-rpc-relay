@@ -364,6 +364,51 @@ describe('@ethGetBlockReceipts using MirrorNode', async function () {
 
       resolveEvmAddressStub.restore();
     });
+
+    it('falls back to Mirror resolveEvmAddress in block receipts when ecrecover hash mismatches', async function () {
+      const truncatedTxHash = '0xf01e2a21069382c6e829184031a9ad1485de728563bdc86adbe954802fd5e2bd';
+      const longZeroFrom = '0x0000000000000000000000000000000000001eba';
+      const trueSender = '0xba8a86f19a3fe9d3de317bb981f36b23a6d5b646';
+      const custodyTo = '0x5d5d82b6042e2be8c00526d7167582ea2b324498';
+
+      setupStandardResponses({
+        [CONTRACT_RESULTS_WITH_FILTER_URL_2]: {
+          results: [
+            {
+              ...results[0],
+              hash: truncatedTxHash,
+              from: longZeroFrom,
+              to: custodyTo,
+              created_contract_ids: [],
+              amount: 10000000000000,
+              nonce: 14,
+              type: 0,
+              v: 689,
+              r: '0x503fdf70a8b340db2a29a62bca213772c32b5aa1ac50ac9234e71aa6541f6c3d',
+              s: '0x2521636d56f00ed73650858fdf179326c5c3f1dd6465c323ce92fd2e76c36b3d',
+              chain_id: '0x147',
+              gas_price: '0x087',
+              gas_limit: 34242,
+              function_parameters: '0x',
+            },
+          ],
+          links: { next: null },
+        },
+        [CONTRACT_RESULTS_LOGS_WITH_FILTER_URL_2]: { logs: [] },
+      });
+
+      const resolveEvmAddressStub = sinon.stub(commonService, 'resolveEvmAddress');
+      resolveEvmAddressStub.withArgs(longZeroFrom, sinon.match.any).resolves(trueSender);
+      resolveEvmAddressStub.withArgs(custodyTo, sinon.match.any).resolves(custodyTo);
+
+      const receipts = await ethImpl.getBlockReceipts(BLOCK_HASH, requestDetails);
+      expect(receipts).to.exist;
+      expect(receipts.length).to.equal(1);
+      expect(receipts[0].from.toLowerCase()).to.equal(trueSender);
+      expect(receipts[0].from.toLowerCase()).to.not.equal('0x9433700894fb73beb3db5f112fdb5ce93c87f4e3');
+
+      resolveEvmAddressStub.restore();
+    });
   });
 
   describe('Error cases', () => {

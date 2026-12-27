@@ -442,7 +442,8 @@ describe('@ethGetBlockByNumber using MirrorNode', async function () {
   });
 
   describe('eth_getBlockByNumber with tag', async function () {
-    const TOTAL_GET_CALLS_EXECUTED = 10; // includes network/fees call for gasPrice()
+    // 3 block/results/logs + 2 txs * (1 accounts/from fallback for mismatched-hash mock fixtures + 3 to lookups)
+    const TOTAL_GET_CALLS_EXECUTED = 11;
     function confirmResult(result: Block | null) {
       expect(result).to.exist;
       expect(result).to.not.be.null;
@@ -713,5 +714,53 @@ describe('@ethGetBlockByNumber using MirrorNode', async function () {
       expect(result!.number).to.equal(numberTo0x(NON_GENESIS_BLOCK_NUM));
       expect(result!.baseFeePerGas).to.equal(constants.ZERO_HEX);
     });
+  });
+
+  it('falls back to Mirror resolveEvmAddress in full block transactions when ecrecover hash mismatches', async function () {
+    const truncatedTxHash = '0xf01e2a21069382c6e829184031a9ad1485de728563bdc86adbe954802fd5e2bd';
+    const longZeroFrom = '0x0000000000000000000000000000000000001eba';
+    const trueSender = '0xba8a86f19a3fe9d3de317bb981f36b23a6d5b646';
+    const custodyTo = '0x5d5d82b6042e2be8c00526d7167582ea2b324498';
+
+    restMock.onGet(`blocks/${BLOCK_NUMBER}`).reply(200, JSON.stringify(DEFAULT_BLOCK));
+    restMock.onGet(BLOCKS_LIMIT_ORDER_URL).reply(200, JSON.stringify(MOST_RECENT_BLOCK));
+    restMock.onGet(CONTRACT_RESULTS_LOGS_WITH_FILTER_URL).reply(200, JSON.stringify({ logs: [] }));
+    restMock.onGet(CONTRACT_RESULTS_WITH_FILTER_URL).reply(
+      200,
+      JSON.stringify({
+        results: [
+          {
+            ...results[0],
+            hash: truncatedTxHash,
+            from: longZeroFrom,
+            to: custodyTo,
+            amount: 10000000000000,
+            nonce: 14,
+            type: 0,
+            v: 689,
+            r: '0x503fdf70a8b340db2a29a62bca213772c32b5aa1ac50ac9234e71aa6541f6c3d',
+            s: '0x2521636d56f00ed73650858fdf179326c5c3f1dd6465c323ce92fd2e76c36b3d',
+            chain_id: '0x147',
+            gas_price: '0x087',
+            gas_limit: 34242,
+            function_parameters: '0x',
+          },
+        ],
+        links: { next: null },
+      }),
+    );
+    restMock
+      .onGet(`accounts/${longZeroFrom}?transactions=false`)
+      .reply(200, JSON.stringify({ evm_address: trueSender }));
+    restMock.onGet(`accounts/${custodyTo}?transactions=false`).reply(200, JSON.stringify({ evm_address: custodyTo }));
+    restMock.onGet(`contracts/${longZeroFrom}`).reply(404, JSON.stringify(NOT_FOUND_RES));
+    restMock.onGet(`contracts/${custodyTo}`).reply(404, JSON.stringify(NOT_FOUND_RES));
+
+    const result = await ethImpl.getBlockByNumber(numberTo0x(BLOCK_NUMBER), true, requestDetails);
+    expect(result).to.exist;
+    expect(result!.transactions).to.have.lengthOf(1);
+    const tx = result!.transactions[0] as Transaction;
+    expect(tx.from.toLowerCase()).to.equal(trueSender);
+    expect(tx.from.toLowerCase()).to.not.equal('0x9433700894fb73beb3db5f112fdb5ce93c87f4e3');
   });
 });
